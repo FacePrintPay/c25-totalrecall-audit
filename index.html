@@ -1,234 +1,80 @@
-<!DOCTYPE html><html><head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>PaTHos Virtual Platform Documentation</title>
-    <!-- Tailwind CSS with production optimization -->
-    <script src="https://cdn.tailwindcss.com?plugins=typography"></script>
-    <script>
-        tailwind.config = {
-            theme: {
-                extend: {
-                    fontFamily: {
-                        sans: ['Inter', 'sans-serif'],
-                    },
-                }
-            }
-        }
-    </script>
-    <!-- Favicon -->
-    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%2316a34a'%3E%3Cpath d='M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5'/%3E%3C/svg%3E"/>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
-</head><body class="bg-gray-50">
-<main class="max-w-4xl mx-auto p-6">
-<div class="flex justify-between items-center border-b border-white/15 pb-4 mb-6">
-<h1 class="text-2xl font-bold">c25-totalrecall-audit</h1>
-<button onclick="m.style.display='flex';q.focus()" class="px-3 py-1.5 rounded bg-white/10 border border-white/20 text-xs">AI Prompt</button>
-</div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">totalrecall_audit.sh</div><pre class="text-xs whitespace-pre-wrap opacity-80">#!/usr/bin/env bash
-set -euo pipefail
-# ============================================
-# TotalRecall Overlap Auditor (local forensic)
-# ============================================
-# What it does:
-# - Takes your ChatGPT export JSON (or any conversations.json)
-# - Extracts text, normalizes it
-# - Creates shingles (N-word sequences)
-# - Scans a directory of &quot;platform texts&quot; for overlaps
-# - Produces evidence outputs: report.md + hits.csv + hashes
-#
-# What it does NOT do:
-# - It does not prove intent or &quot;theft&quot;
-# - It only finds textual overlap and similarity signals
-# ---------- Config defaults ----------
-SHINGLE_N=&quot;${SHINGLE_N:-8}&quot;          # 8-word shingles (tune: 6-12)
-MIN_HITS_PER_FILE=&quot;${MIN_HITS_PER_FILE:-3}&quot;
-MAX_HITS_PER_FILE=&quot;${MAX_HITS_PER_FILE:-50}&quot;
-OUTDIR=&quot;${OUTDIR:-TotalRecall_Audit_$(date +%Y%m%d_%H%M%S)}&quot;
-# ---------- Args ----------
-if [[ $# -lt 2 ]]; then
-  echo &quot;Usage: $0 &lt;chat_export.json&gt; &lt;platform_text_dir&gt;&quot;
-  echo &quot;&quot;
-  echo &quot;Example:&quot;
-  echo &quot;  $0 ~/Downloads/conversations.json ~/Downloads/platform_texts&quot;
-  echo &quot;&quot;
-  echo &quot;Env overrides:&quot;
-  echo &quot;  SHINGLE_N=10 MIN_HITS_PER_FILE=5 OUTDIR=MyAuditRun $0 ...&quot;
-  exit 1
-fi
-CHAT_JSON=&quot;$1&quot;
-PLATFORM_DIR=&quot;$2&quot;
-if [[ ! -f &quot;$CHAT_JSON&quot; ]]; then
-  echo &quot;❌ Chat export JSON not found: $CHAT_JSON&quot;
-  exit 1
-fi
-if [[ ! -d &quot;$PLATFORM_DIR&quot; ]]; then
-  echo &quot;❌ Platform text directory not found: $PLATFORM_DIR&quot;
-  exit 1
-fi
-mkdir -p &quot;$OUTDIR&quot;/{extracted,platform_index,results,hashes}
-echo &quot;✅ OUTDIR: $OUTDIR&quot;
-echo &quot;✅ SHINGLE_N: $SHINGLE_N&quot;
-echo &quot;✅ Chat JSON: $CHAT_JSON&quot;
-echo &quot;✅ Platform dir: $PLATFORM_DIR&quot;
-echo &quot;&quot;
-# ---------- Helper: normalize text ----------
-# lowercases, collapses whitespace, strips most punctuation (keeps letters/numbers/spaces)
-normalize_py=&#x27;
-import re, sys
-txt = sys.stdin.read()
-txt = txt.lower()
-txt = re.sub(r&quot;[^a-z0-9\s]+&quot;, &quot; &quot;, txt)
-txt = re.sub(r&quot;\s+&quot;, &quot; &quot;, txt).strip()
-print(txt)
-&#x27;
-# ---------- 1) Extract chat text ----------
-echo &quot;🧾 Extracting chat text…&quot;
-# Handles typical OpenAI exports where messages live in mapping.*.message.content.parts[]
-# If your JSON structure differs, tell me and I&#x27;ll adapt the jq.
-jq -r &#x27;
-  .. | objects
-  | select(has(&quot;message&quot;))
-  | .message
-  | select(.content? and .content.parts?)
-  | .content.parts[]
-  | strings
-&#x27; &quot;$CHAT_JSON&quot; \
-| python3 -c &quot;$normalize_py&quot; \
-&gt; &quot;$OUTDIR/extracted/chat_all.txt&quot;
-CHAT_WORDS=$(wc -w &lt; &quot;$OUTDIR/extracted/chat_all.txt&quot; | tr -d &#x27; &#x27;)
-echo &quot;✅ Extracted chat_all.txt (${CHAT_WORDS} words)&quot;
-# ---------- 2) Shingle the chat ----------
-echo &quot;🧠 Building shingles (word sequences)…&quot;
-python3 - &lt;&lt;PY &gt; &quot;$OUTDIR/extracted/chat_shingles.txt&quot;
-import sys
-n = int(&quot;${SHINGLE_N}&quot;)
-words = open(&quot;${OUTDIR}/extracted/chat_all.txt&quot;,&quot;r&quot;,encoding=&quot;utf-8&quot;,errors=&quot;ignore&quot;).read().split()
-seen=set()
-out=[]
-for i in range(0, max(0, len(words)-n+1)):
-    sh=&quot; &quot;.join(words[i:i+n])
-    if sh not in seen:
-        seen.add(sh)
-        out.append(sh)
-open(&quot;${OUTDIR}/extracted/chat_shingles.txt&quot;,&quot;w&quot;,encoding=&quot;utf-8&quot;).write(&quot;\n&quot;.join(out))
-print(f&quot;shingles={len(out)}&quot;, file=sys.stderr)
-PY
-SHINGLES_COUNT=$(wc -l &lt; &quot;$OUTDIR/extracted/chat_shingles.txt&quot; | tr -d &#x27; &#x27;)
-echo &quot;✅ Shingles: $SHINGLES_COUNT&quot;
-# ---------- 3) Index platform texts (normalize) ----------
-echo &quot;📚 Indexing platform texts…&quot;
-# Collect common text-like files. Add extensions if you want.
-# This avoids binary junk.
-find &quot;$PLATFORM_DIR&quot; -type f \
-  \( -iname &quot;*.txt&quot; -o -iname &quot;*.md&quot; -o -iname &quot;*.html&quot; -o -iname &quot;*.json&quot; -o -iname &quot;*.log&quot; -o -iname &quot;*.csv&quot; -o -iname &quot;*.yml&quot; -o -iname &quot;*.yaml&quot; \) \
-  -print0 \
-| while IFS= read -r -d &#x27;&#x27; f; do
-    rel=&quot;${f#$PLATFORM_DIR/}&quot;
-    out=&quot;$OUTDIR/platform_index/${rel//\//__}.norm.txt&quot;
-    mkdir -p &quot;$(dirname &quot;$out&quot;)&quot; 2&gt;/dev/null || true
-    cat &quot;$f&quot; | python3 -c &quot;$normalize_py&quot; &gt; &quot;$out&quot;
-  done
-PLAT_COUNT=$(find &quot;$OUTDIR/platform_index&quot; -type f | wc -l | tr -d &#x27; &#x27;)
-echo &quot;✅ Indexed files: $PLAT_COUNT&quot;
-# ---------- 4) Overlap scan ----------
-echo &quot;🔎 Scanning for overlaps… (this can take a bit if your set is huge)&quot;
-HITS_CSV=&quot;$OUTDIR/results/hits.csv&quot;
-echo &quot;file,hit_count,example_hits&quot; &gt; &quot;$HITS_CSV&quot;
-REPORT_MD=&quot;$OUTDIR/results/report.md&quot;
-cat &gt; &quot;$REPORT_MD&quot; &lt;&lt;MD
-# TotalRecall Overlap Audit Report
-Run: $(date -Is)
-Chat JSON: \`$CHAT_JSON\`
-Platform Dir: \`$PLATFORM_DIR\`
-Params:
-- SHINGLE_N: $SHINGLE_N
-- MIN_HITS_PER_FILE: $MIN_HITS_PER_FILE
-- MAX_HITS_PER_FILE: $MAX_HITS_PER_FILE
-**Important:** This report measures **textual overlap** only. It does **not** prove intent or misuse.
-MD
-# We&#x27;ll search shingles via rg fixed-string (-F).
-# To make this feasible, we sample shingles if extremely large.
-SAMPLE_SHINGLES=&quot;$OUTDIR/extracted/chat_shingles_sample.txt&quot;
-if [[ &quot;$SHINGLES_COUNT&quot; -gt 20000 ]]; then
-  echo &quot;⚠️ Large shingle set ($SHINGLES_COUNT). Sampling 20000 to keep runtime sane.&quot;
-  shuf -n 20000 &quot;$OUTDIR/extracted/chat_shingles.txt&quot; &gt; &quot;$SAMPLE_SHINGLES&quot;
-else
-  cp &quot;$OUTDIR/extracted/chat_shingles.txt&quot; &quot;$SAMPLE_SHINGLES&quot;
-fi
-TOTAL_MATCH_FILES=0
-for pf in &quot;$OUTDIR&quot;/platform_index/*.norm.txt; do
-  # count hits by scanning for e</pre></div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">vercel.json</div><pre class="text-xs whitespace-pre-wrap opacity-80">{
-  &quot;version&quot;: 2,
-  &quot;buildCommand&quot;: &quot;&quot;,
-  &quot;outputDirectory&quot;: &quot;.&quot;,
-  &quot;cleanUrls&quot;: true,
-  &quot;trailingSlash&quot;: false
-}
-</pre></div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">.aios/blueprint.md</div><pre class="text-xs whitespace-pre-wrap opacity-80"># AI OS Blueprint for c25-totalrecall-audit
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <title>c25-totalrecall-audit | Constellation-25 &amp; AiMetaverse</title>
+  
+    <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
+    <meta http-equiv="refresh" content="0; url=https://docs.github.com/pages" />
+    <link rel="icon" type="image/x-icon" href="https://github.io/favicon.ico" />
+    <link type="text/css" href="https://github.io/css/pages.css" media="all" rel="stylesheet">
 
-Project:
-- c25-totalrecall-audit
-- AI OS runtime
+    <!-- Begin Jekyll SEO tag v2.8.0 -->
 
-Primary agents:
-1. Security controls
-2. Memory orchestration
-3. Tool routing
-4. Governed execution
+<meta name="generator" content="Jekyll v3.10.0" />
+<meta property="og:title" content="GitHub Pages" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Websites for you and your projects, hosted directly from your GitHub repository. Just edit, push, and your changes are live." />
+<meta property="og:description" content="Websites for you and your projects, hosted directly from your GitHub repository. Just edit, push, and your changes are live." />
+<link rel="canonical" href="https://pages.github.com/" />
+<meta property="og:url" content="https://pages.github.com/" />
+<meta property="og:site_name" content="GitHub Pages" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="GitHub Pages" />
+<meta name="twitter:site" content="@github" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebSite","description":"Websites for you and your projects, hosted directly from your GitHub repository. Just edit, push, and your changes are live.","headline":"GitHub Pages","name":"GitHub Pages","url":"https://pages.github.com/"}</script>
+<!-- End Jekyll SEO tag -->
 
-Operational loop:
-Plan -&gt; Reason -&gt; Tool -&gt; Validate -&gt; Repeat
+  
+  
+  <style>
+    .c25-topbar { position:sticky; top:0; z-index:999; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; padding:12px 20px; background:rgba(7,10,20,0.9); backdrop-filter:blur(12px); border-bottom:1px solid rgba(148,163,184,0.18); }
+    .c25-topbar a { color:#e2e8f0; text-decoration:none; font-size:0.85rem; font-weight:600; padding:6px 12px; border-radius:8px; border:1px solid rgba(148,163,184,0.22); }
+    .c25-topbar a.btn-obs { background:#7c3aed; border-color:#7c3aed; color:#fff; }
+    .c25-topbar a.btn-grp { background:#0d9488; border-color:#0d9488; color:#fff; }
+    .c25-wrap { max-width:1080px; margin:0 auto; padding:2.2rem 1.25rem; }
+    .c25-box { background:rgba(15,23,42,0.82); border:1px solid rgba(148,163,184,0.18); border-radius:16px; padding:1.6rem; margin-bottom:1.25rem; }
+    .c25-badge { display:inline-block; padding:4px 12px; border-radius:999px; border:1px solid #38bdf8; color:#38bdf8; font-size:0.78rem; font-weight:600; margin-bottom:0.75rem; }
+    .c25-cols { display:grid; grid-template-columns:repeat(auto-fit,minmax(270px,1fr)); gap:1.1rem; }
+  </style>
+</head>
+<body>
+  <header class="c25-topbar">
+    <div><strong>CONSTELLATION-25</strong> <span style="color:#38bdf8;">// c25-totalrecall-audit</span></div>
+    <nav style="display:flex;flex-wrap:wrap;gap:8px;">
+      <a href="https://github.io" target="_blank">AiMetaverse Live</a>
+      <a class="btn-obs" href="https://github.ioc25-totalrecall-audit&repo=FacePrintPay/c25-totalrecall-audit" target="_blank">Obsidian WebView &nearr;</a>
+      <a class="btn-grp" href="https://github.ioc25-totalrecall-audit&repo=FacePrintPay/c25-totalrecall-audit" target="_blank">System Graph &nearr;</a>
+      <a href="canvas.html">AIOS Canvas</a>
+      <a href="sponsorship.html">Sponsorship</a>
+    </nav>
+  </header>
 
-Governance:
-- sandbox risky shell actions
-- require human approval for high-risk operations
-- keep memory, logs, and state audited
-- validate every tool invocation
-</pre></div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">.aios/manifest.json</div><pre class="text-xs whitespace-pre-wrap opacity-80">{
-  &quot;project&quot;: &quot;c25-totalrecall-audit&quot;,
-  &quot;tagline&quot;: &quot;AI OS runtime&quot;,
-  &quot;ai_os&quot;: true,
-  &quot;layers&quot;: {
-    &quot;ui&quot;: [&quot;TypeScript&quot;, &quot;HTML&quot;, &quot;CSS&quot;],
-    &quot;orchestration&quot;: [&quot;Python&quot;, &quot;Agent loops&quot;, &quot;Memory&quot;, &quot;Model routing&quot;],
-    &quot;system_engine&quot;: [&quot;C++&quot;, &quot;Rust&quot;, &quot;Vector DB&quot;, &quot;LLM runtime&quot;],
-    &quot;kernel_core&quot;: [&quot;C&quot;, &quot;Assembly&quot;, &quot;HAL&quot;, &quot;MMU&quot;]
-  },
-  &quot;agents&quot;: [
-    &quot;Security controls&quot;,
-    &quot;Memory orchestration&quot;,
-    &quot;Tool routing&quot;,
-    &quot;Governed execution&quot;
-  ]
-}
-</pre></div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">prompts/aios_core.md</div><pre class="text-xs whitespace-pre-wrap opacity-80"># AI OS Prompt Layer for c25-totalrecall-audit
+  <main class="c25-wrap">
+    <section class="c25-box">
+      <div class="c25-badge">LAYER_2_DOMAIN_ENGINES &bull; Apache-2.0</div>
+      
+      <h1 style="margin:0.25rem 0 0.6rem;font-size:2rem;">c25-totalrecall-audit</h1>
+      <p style="opacity:0.88;font-size:1.05rem;line-height:1.6;">Sovereign AIOS module for FacePrintPay/c25-totalrecall-audit.</p>
+      <p style="font-size:0.9rem;opacity:0.8;"><strong>Repository:</strong> <code>FacePrintPay/c25-totalrecall-audit</code> &bull; <strong>Stack:</strong> <code>HTML • JS • Python • SQL</code></p>
+    </section>
 
-Operational directive:
-- Reason before action
-- Validate tool output
-- Maintain human approval for risky operations
-- Prefer modular solutions
-- Preserve memory and context integrity
-- Keep all state changes auditable
-</pre></div><div class="mb-4 p-4 rounded border border-white/10 bg-white/5"><div class="font-bold text-xs mb-2">scripts/aios_bootstrap.sh</div><pre class="text-xs whitespace-pre-wrap opacity-80">#!/usr/bin/env bash
-set -euo pipefail
-
-echo &quot;AI OS bootstrap initiated for c25-totalrecall-audit&quot;
-echo &quot;Plan -&gt; Reason -&gt; Tool -&gt; Validate -&gt; Repeat&quot;
-</pre></div></main>
-<div id="m" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
-<div class="w-full max-w-xl rounded-xl border border-white/20 bg-slate-950 p-4 flex flex-col gap-3 max-h-[80vh]">
-<div class="flex justify-between items-center border-b border-white/10 pb-2">
-<span class="font-bold text-sm">c25-totalrecall-audit // AI Prompt</span>
-<button onclick="m.style.display='none'" class="text-xs px-2 py-1 border border-white/20 rounded">X</button>
-</div>
-<div id="log" class="overflow-y-auto text-xs space-y-2 min-h-[150px] opacity-90"><div>Prompt ready. Search codebase or ask about functions:</div></div>
-<div class="flex gap-2">
-<input id="q" autofocus onkeydown="if(event.key==='Enter')ask()" placeholder="Ask c25-totalrecall-audit..." class="flex-1 bg-black border border-white/20 rounded px-3 py-2 text-sm">
-<button onclick="ask()" class="bg-white text-black font-bold px-4 py-2 rounded text-sm">Send</button>
-</div></div></div>
-<script id="db" type="application/json">[{"path": "totalrecall_audit.sh", "content": "#!/usr/bin/env bash\nset -euo pipefail\n# ============================================\n# TotalRecall Overlap Auditor (local forensic)\n# ============================================\n# What it does:\n# - Takes your ChatGPT export JSON (or any conversations.json)\n# - Extracts text, normalizes it\n# - Creates shingles (N-word sequences)\n# - Scans a directory of \"platform texts\" for overlaps\n# - Produces evidence outputs: report.md + hits.csv + hashes\n#\n# What it does NOT do:\n# - It does not prove intent or \"theft\"\n# - It only finds textual overlap and similarity signals\n# ---------- Config defaults ----------\nSHINGLE_N=\"${SHINGLE_N:-8}\"          # 8-word shingles (tune: 6-12)\nMIN_HITS_PER_FILE=\"${MIN_HITS_PER_FILE:-3}\"\nMAX_HITS_PER_FILE=\"${MAX_HITS_PER_FILE:-50}\"\nOUTDIR=\"${OUTDIR:-TotalRecall_Audit_$(date +%Y%m%d_%H%M%S)}\"\n# ---------- Args ----------\nif [[ $# -lt 2 ]]; then\n  echo \"Usage: $0 <chat_export.json> <platform_text_dir>\"\n  echo \"\"\n  echo \"Example:\"\n  echo \"  $0 ~/Downloads/conversations.json ~/Downloads/platform_texts\"\n  echo \"\"\n  echo \"Env overrides:\"\n  echo \"  SHINGLE_N=10 MIN_HITS_PER_FILE=5 OUTDIR=MyAuditRun $0 ...\"\n  exit 1\nfi\nCHAT_JSON=\"$1\"\nPLATFORM_DIR=\"$2\"\nif [[ ! -f \"$CHAT_JSON\" ]]; then\n  echo \"\u274c Chat export JSON not found: $CHAT_JSON\"\n  exit 1\nfi\nif [[ ! -d \"$PLATFORM_DIR\" ]]; then\n  echo \"\u274c Platform text directory not found: $PLATFORM_DIR\"\n  exit 1\nfi\nmkdir -p \"$OUTDIR\"/{extracted,platform_index,results,hashes}\necho \"\u2705 OUTDIR: $OUTDIR\"\necho \"\u2705 SHINGLE_N: $SHINGLE_N\"\necho \"\u2705 Chat JSON: $CHAT_JSON\"\necho \"\u2705 Platform dir: $PLATFORM_DIR\"\necho \"\"\n# ---------- Helper: normalize text ----------\n# lowercases, collapses whitespace, strips most punctuation (keeps letters/numbers/spaces)\nnormalize_py='\nimport re, sys\ntxt = sys.stdin.read()\ntxt = txt.lower()\ntxt = re.sub(r\"[^a-z0-9\\s]+\", \" \", txt)\ntxt = re.sub(r\"\\s+\", \" \", txt).strip()\nprint(txt)\n'\n# ---------- 1) Extract chat text ----------\necho \"\ud83e\uddfe Extracting chat text\u2026\"\n# Handles typical OpenAI exports where messages live in mapping.*.message.content.parts[]\n# If your JSON structure differs, tell me and I'll adapt the jq.\njq -r '\n  .. | objects\n  | select(has(\"message\"))\n  | .message\n  | select(.content? and .content.parts?)\n  | .content.parts[]\n  | strings\n' \"$CHAT_JSON\" \\\n| python3 -c \"$normalize_py\" \\\n> \"$OUTDIR/extracted/chat_all.txt\"\nCHAT_WORDS=$(wc -w < \"$OUTDIR/extracted/chat_all.txt\" | tr -d ' ')\necho \"\u2705 Extracted chat_all.txt (${CHAT_WORDS} words)\"\n# ---------- 2) Shingle the chat ----------\necho \"\ud83e\udde0 Building shingles (word sequences)\u2026\"\npython3 - <<PY > \"$OUTDIR/extracted/chat_shingles.txt\"\nimport sys\nn = int(\"${SHINGLE_N}\")\nwords = open(\"${OUTDIR}/extracted/chat_all.txt\",\"r\",encoding=\"utf-8\",errors=\"ignore\").read().split()\nseen=set()\nout=[]\nfor i in range(0, max(0, len(words)-n+1)):\n    sh=\" \".join(words[i:i+n])\n    if sh not in seen:\n        seen.add(sh)\n        out.append(sh)\nopen(\"${OUTDIR}/extracted/chat_shingles.txt\",\"w\",encoding=\"utf-8\").write(\"\\n\".join(out))\nprint(f\"shingles={len(out)}\", file=sys.stderr)\nPY\nSHINGLES_COUNT=$(wc -l < \"$OUTDIR/extracted/chat_shingles.txt\" | tr -d ' ')\necho \"\u2705 Shingles: $SHINGLES_COUNT\"\n# ---------- 3) Index platform texts (normalize) ----------\necho \"\ud83d\udcda Indexing platform texts\u2026\"\n# Collect common text-like files. Add extensions if you want.\n# This avoids binary junk.\nfind \"$PLATFORM_DIR\" -type f \\\n  \\( -iname \"*.txt\" -o -iname \"*.md\" -o -iname \"*.html\" -o -iname \"*.json\" -o -iname \"*.log\" -o -iname \"*.csv\" -o -iname \"*.yml\" -o -iname \"*.yaml\" \\) \\\n  -print0 \\\n| while IFS= read -r -d '' f; do\n    rel=\"${f#$PLATFORM_DIR/}\"\n    out=\"$OUTDIR/platform_index/${rel//\\//__}.norm.txt\"\n    mkdir -p \"$(dirname \"$out\")\" 2>/dev/null || true\n    cat \"$f\" | python3 -c \"$normalize_py\" > \"$out\"\n  done\nPLAT_COUNT=$(find \"$OUTDIR/platform_index\" -type f | wc -l | tr -d ' ')\necho \"\u2705 Indexed files: $PLAT_COUNT\"\n# ---------- 4) Overlap scan ----------\necho \"\ud83d\udd0e Scanning for overlaps\u2026 (this can take a bit if your set is huge)\"\nHITS_CSV=\"$OUTDIR/results/hits.csv\"\necho \"file,hit_count,example_hits\" > \"$HITS_CSV\"\nREPORT_MD=\"$OUTDIR/results/report.md\"\ncat > \"$REPORT_MD\" <<MD\n# TotalRecall Overlap Audit Report\nRun: $(date -Is)\nChat JSON: \\`$CHAT_JSON\\`\nPlatform Dir: \\`$PLATFORM_DIR\\`\nParams:\n- SHINGLE_N: $SHINGLE_N\n- MIN_HITS_PER_FILE: $MIN_HITS_PER_FILE\n- MAX_HITS_PER_FILE: $MAX_HITS_PER_FILE\n**Important:** This report measures **textual overlap** only. It does **not** prove intent or misuse.\nMD\n# We'll search shingles via rg fixed-string (-F).\n# To make this feasible, we sample shingles if extremely large.\nSAMPLE_SHINGLES=\"$OUTDIR/extracted/chat_shingles_sample.txt\"\nif [[ \"$SHINGLES_COUNT\" -gt 20000 ]]; then\n  echo \"\u26a0\ufe0f Large shingle set ($SHINGLES_COUNT). Sampling 20000 to keep runtime sane.\"\n  shuf -n 20000 \"$OUTDIR/extracted/chat_shingles.txt\" > \"$SAMPLE_SHINGLES\"\nelse\n  cp \"$OUTDIR/extracted/chat_shingles.txt\" \"$SAMPLE_SHINGLES\"\nfi\nTOTAL_MATCH_FILES=0\nfor pf in \"$OUTDIR\"/platform_index/*.norm.txt; do\n  # count hits by scanning for e"}, {"path": "vercel.json", "content": "{\n  \"version\": 2,\n  \"buildCommand\": \"\",\n  \"outputDirectory\": \".\",\n  \"cleanUrls\": true,\n  \"trailingSlash\": false\n}\n"}, {"path": ".aios/blueprint.md", "content": "# AI OS Blueprint for c25-totalrecall-audit\n\nProject:\n- c25-totalrecall-audit\n- AI OS runtime\n\nPrimary agents:\n1. Security controls\n2. Memory orchestration\n3. Tool routing\n4. Governed execution\n\nOperational loop:\nPlan -> Reason -> Tool -> Validate -> Repeat\n\nGovernance:\n- sandbox risky shell actions\n- require human approval for high-risk operations\n- keep memory, logs, and state audited\n- validate every tool invocation\n"}, {"path": ".aios/manifest.json", "content": "{\n  \"project\": \"c25-totalrecall-audit\",\n  \"tagline\": \"AI OS runtime\",\n  \"ai_os\": true,\n  \"layers\": {\n    \"ui\": [\"TypeScript\", \"HTML\", \"CSS\"],\n    \"orchestration\": [\"Python\", \"Agent loops\", \"Memory\", \"Model routing\"],\n    \"system_engine\": [\"C++\", \"Rust\", \"Vector DB\", \"LLM runtime\"],\n    \"kernel_core\": [\"C\", \"Assembly\", \"HAL\", \"MMU\"]\n  },\n  \"agents\": [\n    \"Security controls\",\n    \"Memory orchestration\",\n    \"Tool routing\",\n    \"Governed execution\"\n  ]\n}\n"}, {"path": "prompts/aios_core.md", "content": "# AI OS Prompt Layer for c25-totalrecall-audit\n\nOperational directive:\n- Reason before action\n- Validate tool output\n- Maintain human approval for risky operations\n- Prefer modular solutions\n- Preserve memory and context integrity\n- Keep all state changes auditable\n"}, {"path": "scripts/aios_bootstrap.sh", "content": "#!/usr/bin/env bash\nset -euo pipefail\n\necho \"AI OS bootstrap initiated for c25-totalrecall-audit\"\necho \"Plan -> Reason -> Tool -> Validate -> Repeat\"\n"}]</script>
-<script>
-const DB=JSON.parse(db.textContent);q.focus();
-function ask(){const v=q.value.trim();if(!v)return;q.value='';log.innerHTML+=`<div class="p-2 bg-white/10 rounded"><b>You:</b> ${v}</div>`;const h=DB.filter(f=>f.path.toLowerCase().includes(v.toLowerCase())||f.content.toLowerCase().includes(v.toLowerCase()));log.innerHTML+=`<div class="p-2 bg-white/5 rounded whitespace-pre-wrap">${h.length?h.slice(0,2).map(x=>x.path+':\n'+x.content.slice(0,400)).join('\n\n'):'Files: '+DB.map(x=>x.path).join(', ')}</div>`;log.scrollTop=log.scrollHeight;}
-</script></body></html>
+    <div class="c25-cols">
+      <section class="c25-box">
+        <h2 style="margin-top:0;font-size:1.15rem;color:#38bdf8;">Node Purpose &amp; End-User Context</h2>
+        <p style="opacity:0.85;font-size:0.93rem;line-height:1.55;">Provides verified web portal, API endpoints, and AIOS mesh integration for c25-totalrecall-audit.</p>
+      </section>
+      <section class="c25-box">
+        <h2 style="margin-top:0;font-size:1.15rem;color:#38bdf8;">Chained Runtime &amp; Manifests</h2>
+        <p style="font-size:0.88rem;line-height:1.65;">
+          <strong>Entrypoint Chain:</strong> <code>./entrypoint_chain.sh</code><br/>
+          <strong>Control Plane:</strong> <code>.aios/manifest.json</code> &bull; <code>BUILD_MANIFEST.json</code><br/>
+          <strong>Notebook:</strong> <code>notebooks/c25-totalrecall-audit_aios.ipynb</code>
+        </p>
+      </section>
+    </div>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>
